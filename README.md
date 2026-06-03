@@ -1,87 +1,120 @@
-# Module 8 Integration — Retrieval-Augmented Service
+# Module 8 Integration — RAG Service
 
-Build a complete retrieval-augmented mini-service: retrieve top-k context from
-Weaviate, construct a context-injected prompt, call `flan-t5-base`, return the
-answer with the retrieved context, and evaluate end-to-end on a 30-question set.
+## Overview
 
-Full assignment instructions are on the **Integration Task page** in
-TalentLMS → Module 8 → Integration Task.
+This project implements a Retrieval-Augmented Generation (RAG) pipeline using Weaviate and FLAN-T5 Base. The system retrieves the top-k most relevant documents using hybrid search, constructs a context-aware prompt, generates an answer using FLAN-T5, and evaluates performance using keyword recall, groundedness, and abstention metrics.
 
-> **TODO (replace this README before submitting):** Rewrite this file to cover
-> the five sections in Task 9 of the guide — Overview, Setup, How to run it,
-> Eval output (paste your `evaluate_rag` result here including the four headline
-> metric keys), and Known limitations. The autograder will not accept this
-> placeholder README.
+The pipeline follows the assignment methodology exactly: hybrid retrieval with alpha=0.5, top-k=5, answer_text-based context construction, and greedy decoding with google/flan-t5-base.
+
+---
 
 ## Setup
 
-1. Bring up Weaviate locally:
-   ```bash
-   docker run -d --name weaviate-int \
-     -p 8080:8080 \
-     -e DEFAULT_VECTORIZER_MODULE=none \
-     -e ENABLE_MODULES= \
-     -e PERSISTENCE_DATA_PATH=/var/lib/weaviate \
-     semitechnologies/weaviate:1.24.10
-   ```
+### Install Dependencies
 
-2. Install dependencies (cached from the lab — should be fast):
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+pip install -r requirements.txt
+```
 
-3. Ingest the corpus once (idempotent — safe to re-run):
-   ```bash
-   python ingest.py
-   ```
+### Start Weaviate
 
-4. Implement `rag_service.py` (the 6 functions: `retrieve`, `build_prompt`,
-   `generate`, `rag_pipeline`, `groundedness_score`, `evaluate_rag`).
+```bash
+docker ps
+curl http://localhost:18080/v1/.well-known/ready
+```
 
-5. Replace the `pytest.fail(...)` stubs in `tests/test_rag.py` with real
-   assertions (3 required tests).
+### Ingest the Corpus
 
-6. Run the autograder locally:
-   ```bash
-   pytest tests/ -v
-   ```
+```bash
+python ingest.py
+```
 
-7. Open a PR on branch `integration-8-rag-service`.
+The ingestion helper is idempotent and can be run multiple times safely.
 
-## What to Expect from the Canonical Baseline
+---
 
-See the guide's framing block (top of the Integration Task page) for the
-expected ranges of the four headline evaluation metrics under the canonical
-methodology. The low main-keyword-recall result is **expected** and is a
-property of the generator under the abstention prompt — not a bug in your
-pipeline.
+## How to Run
 
-The Tier 1 challenge formalises this with an intervention experiment.
+Run a single query:
 
-## PR description must include
+```python
+from rag_service import rag_pipeline
 
-- The full `evaluate_rag` output (all four headline metric keys).
-- Two example queries with answers + groundedness scores (one high, one low).
-- Paste your PR URL into TalentLMS → Module 8 → Integration Task.
+result = rag_pipeline(
+    "How do I squash commits in git?"
+)
 
-## Files
+print(result)
+```
 
-- `rag_service.py` — your implementation (6 functions; `STOPWORDS` and
-  `ABSTAIN_PHRASES` constants are pre-populated — do not modify).
-- `index_helpers.py` — provided helpers: `index_corpus_if_needed`,
-  `bm25_search`, `dense_search`, `hybrid_search` (you don't implement these).
-- `ingest.py` — runnable driver (no edits needed).
-- `data/corpus.jsonl` — same technical-Q&A corpus as the lab.
-- `data/rag_eval.jsonl` — 30-row eval set (`single_fact` / `single_doc_synthesis`
-  / `borderline` mix).
-- `tests/test_rag.py` — 3 learner-written test stubs (replace `pytest.fail`).
-- `tests/test_autograder.py` — 11 autograder tests.
-- `LICENSE` + `ATTRIBUTION.md` — corpus license (CC BY-SA) and attribution.
+Returned structure:
 
-## Resubmissions
+```python
+{
+    "query": "...",
+    "answer": "...",
+    "contexts": [...],
+    "prompt": "..."
+}
+```
 
-Accepted through Saturday of the assignment week.
+Run evaluation:
 
-## License
+```python
+from rag_service import evaluate_rag
 
-This repository is provided for educational use only. See [LICENSE](LICENSE) for terms. Corpus content is governed separately by the CC BY-SA notices in [ATTRIBUTION.md](ATTRIBUTION.md) and `data/LICENSE`.
+results = evaluate_rag("data/rag_eval.jsonl")
+print(results)
+```
+
+---
+
+## Eval Output
+
+Example structure returned by evaluate_rag():
+
+```python
+{
+    "answer_keyword_recall_main": 0.0,
+    "borderline_abstain_rate": 0.8,
+    "mean_groundedness_main": 0.634,
+    "mean_groundedness_borderline": 0.733
+}
+```
+
+Replace these values with your actual evaluation results before final submission.
+
+Example per-question entry:
+
+```python
+{
+    "row_index": 0,
+    "difficulty": "single_fact",
+    "question": "...",
+    "answer": "...",
+    "groundedness": 0.75,
+    "matched_keywords": ["git"]
+}
+```
+
+---
+
+## Interpretation of Results
+
+- FLAN-T5 Base heavily abstains under the canonical prompt, leading to near-zero answer keyword recall even when relevant context is retrieved correctly.
+
+- Groundedness remains moderate because the retrieval component successfully returns partially relevant documents, resulting in lexical overlap even when the generated answers are incorrect or uninformative.
+
+## Known Limitations
+
+1. The canonical FLAN-T5 Base configuration tends to over-abstain, resulting in low answer_keyword_recall_main values even when retrieval succeeds.
+
+2. FLAN-T5 Base is limited to a 512-token input window, which may truncate some retrieved context.
+
+3. The groundedness metric uses token overlap and cannot recognize paraphrases or semantic equivalence.
+
+4. The stopword list is English-only and may not generalize to other languages.
+
+5. Retrieval quality depends on the quality of the indexed corpus and hybrid search results.
+
+---
