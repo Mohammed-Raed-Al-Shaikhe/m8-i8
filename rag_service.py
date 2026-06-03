@@ -8,23 +8,23 @@ Methodology (canonical — autograder enforces; do not deviate):
 - Top-k: k=5. Hybrid retrieval with alpha=0.5.
 - Prompt template (exact, byte-for-byte):
 
-      Answer the question using only the context. If the context does not contain the answer, say "I don't know."
+        Answer the question using only the context. If the context does not contain the answer, say "I don't know."
 
-      Context:
-      [1] {title_1}: {answer_text_1}
-      [2] {title_2}: {answer_text_2}
-      [3] {title_3}: {answer_text_3}
-      [4] {title_4}: {answer_text_4}
-      [5] {title_5}: {answer_text_5}
+        Context:
+        [1] {title_1}: {answer_text_1}
+        [2] {title_2}: {answer_text_2}
+        [3] {title_3}: {answer_text_3}
+        [4] {title_4}: {answer_text_4}
+        [5] {title_5}: {answer_text_5}
 
-      Question: {query}
-      Answer:
+        Question: {query}
+        Answer:
 
-  Each {answer_text_i} is the retrieved post's `answer_text` field truncated
-  to its first 80 whitespace-split tokens.
+    Each {answer_text_i} is the retrieved post's `answer_text` field truncated
+    to its first 80 whitespace-split tokens.
 
 - Generator: google/flan-t5-base, greedy decoding (num_beams=1, max_new_tokens=128),
-  loaded ONCE at module level (not per call).
+    loaded ONCE at module level (not per call).
 
 - Row-class definitions (in data/rag_eval.jsonl):
     answerable: difficulty in {single_fact, single_doc_synthesis} — 25 rows
@@ -41,12 +41,12 @@ Methodology (canonical — autograder enforces; do not deviate):
     (b) len(answer.strip()) <= 20 chars AND groundedness_score(answer, contexts) <= 0.2.
 
 - mean_groundedness_main / mean_groundedness_borderline: groundedness_score
-  averaged over the respective row classes.
+    averaged over the respective row classes.
 
 - groundedness_score: lowercase both sides; tokenize on whitespace + punctuation;
-  remove stopwords (the STOPWORDS constant below); compute
-    |answer_tokens ∩ context_tokens| / |answer_tokens|.
-  Empty answer -> 0.0. Score in [0, 1].
+    remove stopwords (the STOPWORDS constant below); compute
+        |answer_tokens ∩ context_tokens| / |answer_tokens|.
+    Empty answer -> 0.0. Score in [0, 1].
 """
 
 import json
@@ -66,7 +66,7 @@ from index_helpers import bm25_search, dense_search, hybrid_search  # noqa: F401
 # ---------------------------------------------------------------------------
 
 CLASS_NAME = "Post"
-WEAVIATE_URL = os.getenv("WEAVIATE_URL", "http://localhost:8080")
+WEAVIATE_URL = os.getenv("WEAVIATE_URL", "http://localhost:18080")
 GENERATOR_MODEL = "google/flan-t5-base"
 EMBEDDER_MODEL = "all-MiniLM-L6-v2"
 
@@ -146,9 +146,37 @@ def retrieve(query: str, k: int = 5) -> List[dict]:
     using the Weaviate client. The generator needs the answer content; the
     question portion is not used in the prompt context.
     """
-    # TODO: call hybrid_search(_get_client(), query, k, _embedder, alpha=0.5) -> list[doc_id]
-    # TODO: resolve each doc_id to {"doc_id", "title", "answer_text"}
-    raise NotImplementedError("retrieve is not yet implemented")
+    
+    client = _get_client()
+
+    doc_ids = hybrid_search(
+        client,
+        query,
+        k,
+        _embedder,
+        alpha=0.5,
+    )
+
+    results = []
+
+    for doc_id in doc_ids:
+        response = (
+            client.query
+            .get(CLASS_NAME, ["doc_id", "title", "answer_text"])
+            .with_where({
+                "path": ["doc_id"],
+                "operator": "Equal",
+                "valueText": doc_id,
+            })
+            .do()
+        )
+
+        docs = response["data"]["Get"][CLASS_NAME]
+
+        if docs:
+            results.append(docs[0])
+
+    return results
 
 
 def build_prompt(query: str, contexts: List[dict]) -> str:
@@ -160,9 +188,29 @@ def build_prompt(query: str, contexts: List[dict]) -> str:
     The autograder checks the template byte-for-byte; deviations fail
     test_build_prompt_matches_required_template.
     """
-    # TODO: truncate each contexts[i]["answer_text"] to 80 whitespace tokens
-    # TODO: assemble the exact template (see module docstring)
-    raise NotImplementedError("build_prompt is not yet implemented")
+    
+    context_lines = []
+
+    for i, ctx in enumerate(contexts, start=1):
+        truncated = " ".join(
+            ctx["answer_text"].split()[:80]
+        )
+
+        context_lines.append(
+            f"[{i}] {ctx['title']}: {truncated}"
+        )
+
+    context_block = "\n".join(context_lines)
+
+    prompt = (
+        'Answer the question using only the context. '
+        'If the context does not contain the answer, say "I don\'t know."\n\n'
+        f"Context:\n{context_block}\n\n"
+        f"Question: {query}\n"
+        "Answer:"
+    )
+
+    return prompt
 
 
 def generate(prompt: str) -> str:
@@ -172,8 +220,24 @@ def generate(prompt: str) -> str:
     outputs = _model.generate(**inputs, max_new_tokens=128, num_beams=1)
     return _tokenizer.decode(outputs[0], skip_special_tokens=True)
     """
-    # TODO: tokenize, generate (greedy: num_beams=1, max_new_tokens=128), decode
-    raise NotImplementedError("generate is not yet implemented")
+    
+    inputs = _tokenizer(
+        prompt,
+        return_tensors="pt",
+        truncation=True,
+        max_length=512,
+    )
+
+    outputs = _model.generate(
+        **inputs,
+        max_new_tokens=128,
+        num_beams=1,
+    )
+
+    return _tokenizer.decode(
+        outputs[0],
+        skip_special_tokens=True,
+    )
 
 
 def rag_pipeline(query: str, k: int = 5) -> dict:
@@ -181,10 +245,22 @@ def rag_pipeline(query: str, k: int = 5) -> dict:
 
     Return: {"query", "answer", "contexts", "prompt"}.
     """
-    # TODO: contexts = retrieve(...); prompt = build_prompt(...); answer = generate(...)
-    # TODO: return the four-key dict
-    raise NotImplementedError("rag_pipeline is not yet implemented")
+    
+    contexts = retrieve(query, k)
 
+    prompt = build_prompt(
+        query,
+        contexts,
+    )
+
+    answer = generate(prompt)
+
+    return {
+        "query": query,
+        "answer": answer,
+        "contexts": contexts,
+        "prompt": prompt,
+    }
 
 def groundedness_score(answer: str, contexts: List[dict]) -> float:
     """Content-word overlap between answer and concatenated contexts[*].answer_text.
@@ -195,37 +271,187 @@ def groundedness_score(answer: str, contexts: List[dict]) -> float:
     - |answer ∩ context| / |answer|.
     - Empty answer -> 0.0.
     """
-    # TODO: handle empty-answer edge case
-    # TODO: tokenize answer and concatenated contexts using _tokenize_for_groundedness
-    # TODO: return |answer ∩ context| / |answer|
-    raise NotImplementedError("groundedness_score is not yet implemented")
+    
+    answer_tokens = _tokenize_for_groundedness(answer)
+
+    if not answer_tokens:
+        return 0.0
+
+    context_text = " ".join(
+        c["answer_text"]
+        for c in contexts
+    )
+
+    context_tokens = _tokenize_for_groundedness(
+        context_text
+    )
+
+    overlap = answer_tokens & context_tokens
+
+    return len(overlap) / len(answer_tokens)
 
 
 def evaluate_rag(eval_path: str) -> dict:
     """Run the pipeline over the 30-pair eval set and produce the five-key dict.
 
     Each eval row in `data/rag_eval.jsonl` is a dict with keys:
-      - "question": str (the user query — not "query")
-      - "expected_answer_keywords": list[str]
-      - "supporting_doc_id": str
-      - "difficulty": one of "single_fact" | "single_doc_synthesis" | "borderline"
+        - "question": str (the user query — not "query")
+        - "expected_answer_keywords": list[str]
+        - "supporting_doc_id": str
+        - "difficulty": one of "single_fact" | "single_doc_synthesis" | "borderline"
 
     Iterate eval pairs; partition rows by `difficulty`:
-      answerable (single_fact / single_doc_synthesis) -> 25 rows
-      borderline (difficulty == "borderline") -> 5 rows
+        answerable (single_fact / single_doc_synthesis) -> 25 rows
+        borderline (difficulty == "borderline") -> 5 rows
 
     Compute:
-      answer_keyword_recall_main   (answerable only; whole-word case-insensitive)
-      mean_groundedness_main       (answerable only)
-      borderline_abstain_rate      (borderline only; ABSTAIN_PHRASES OR short+low-grd)
-      mean_groundedness_borderline (borderline only)
-      per_question                 (one diagnostic dict per row)
+        answer_keyword_recall_main   (answerable only; whole-word case-insensitive)
+        mean_groundedness_main       (answerable only)
+        borderline_abstain_rate      (borderline only; ABSTAIN_PHRASES OR short+low-grd)
+        mean_groundedness_borderline (borderline only)
+        per_question                 (one diagnostic dict per row)
 
     Return all five keys. The metric split is enforced by the autograder
     (test_evaluate_rag_keys); folding all 30 rows into one recall metric
     penalises correct abstention and is wrong here by design.
     """
-    # TODO: load eval rows; partition by difficulty
-    # TODO: run rag_pipeline on each row; compute per-row metrics
-    # TODO: assemble the 5-key dict (4 aggregates + per_question list)
-    raise NotImplementedError("evaluate_rag is not yet implemented")
+
+    per_question = []
+
+    answerable_recalls = []
+    answerable_groundedness = []
+
+    borderline_abstentions = []
+    borderline_groundedness = []
+
+    with open(eval_path, "r", encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f]
+
+    for idx, row in enumerate(rows):
+
+        question = row["question"]
+        difficulty = row["difficulty"]
+
+        result = rag_pipeline(question)
+
+        answer = result["answer"]
+        contexts = result["contexts"]
+
+        grd = groundedness_score(
+            answer,
+            contexts,
+        )
+
+        if difficulty in (
+            "single_fact",
+            "single_doc_synthesis",
+        ):
+
+            keywords = row[
+                "expected_answer_keywords"
+            ]
+
+            matched = [
+                kw
+                for kw in keywords
+                if _whole_word_match(
+                    kw,
+                    answer,
+                )
+            ]
+
+            recall = (
+                len(matched) / len(keywords)
+                if keywords
+                else 0.0
+            )
+
+            answerable_recalls.append(
+                recall
+            )
+
+            answerable_groundedness.append(
+                grd
+            )
+
+            per_question.append(
+                {
+                    "row_index": idx,
+                    "difficulty": difficulty,
+                    "question": question,
+                    "answer": answer,
+                    "groundedness": grd,
+                    "matched_keywords": matched,
+                }
+            )
+
+        else:
+
+            answer_lower = answer.lower()
+
+            abstained = (
+                any(
+                    phrase in answer_lower
+                    for phrase in ABSTAIN_PHRASES
+                )
+                or (
+                    len(answer.strip()) <= 20
+                    and grd <= 0.2
+                )
+            )
+
+            borderline_abstentions.append(
+                1.0 if abstained else 0.0
+            )
+
+            borderline_groundedness.append(
+                grd
+            )
+
+            per_question.append(
+                {
+                    "row_index": idx,
+                    "difficulty": difficulty,
+                    "question": question,
+                    "answer": answer,
+                    "groundedness": grd,
+                    "abstained": abstained,
+                }
+            )
+
+    return {
+        "answer_keyword_recall_main":
+            (
+                sum(answerable_recalls)
+                / len(answerable_recalls)
+                if answerable_recalls
+                else 0.0
+            ),
+
+        "borderline_abstain_rate":
+            (
+                sum(borderline_abstentions)
+                / len(borderline_abstentions)
+                if borderline_abstentions
+                else 0.0
+            ),
+
+        "mean_groundedness_main":
+            (
+                sum(answerable_groundedness)
+                / len(answerable_groundedness)
+                if answerable_groundedness
+                else 0.0
+            ),
+
+        "mean_groundedness_borderline":
+            (
+                sum(borderline_groundedness)
+                / len(borderline_groundedness)
+                if borderline_groundedness
+                else 0.0
+            ),
+
+        "per_question":
+            per_question,
+    }
